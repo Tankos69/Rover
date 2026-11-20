@@ -13,8 +13,8 @@ forward/brake/neutral/reverse handling remain available.
 - Supply the module appropriately for its actual breakout; the chip uses 3.3 V.
   Breakout 5 V compatibility is unconfirmed: use a bidirectional I2C level
   shifter for the Uno's 5 V bus unless the board explicitly supports it.
-- Mount rigidly, **X forward, Y left, Z upward**. Default integrated heading is
-  positive for a right turn. Turning the rover right by hand must make `status`
+- Mount rigidly, **X forward, Y left, Z upward**. Configure heading polarity as described below: integrated heading must be
+  positive for a physical right turn. Turning the rover right by hand must make `status`
   yaw increase. If mounting axes differ, remount or adapt the axis transform in
   `mpu6500.h` before driving. The sensor provides no compass/north reference.
 
@@ -290,3 +290,63 @@ power disconnected), with progress starting before this three-second limit.
 Spinning wheels or changing steering without changing chassis heading will
 intentionally trigger the guard. Manual gas commands remain latched until
 changed/stopped; this new guard applies only to degree-based angle/Y motions.
+
+
+## Fixing reversed heading or steering
+
+If a degree turn physically goes the intended way but progress goes negative,
+the heading polarity may be reversed. Negative progress is intentionally kept:
+wrong-way rotation must not be counted as successful progress. The stop near
+-10 degrees is not a -10-degree limit: the no-progress guard stops after three
+seconds without progress toward the target. Both that guard and total timeout
+remain active after the sign correction.
+
+The main sketch now exposes two independent settings:
+
+```cpp
+#define ROVER_GYRO_YAW_SIGN -1
+#define ROVER_INVERT_STEERING 1
+```
+
+`ROVER_GYRO_YAW_SIGN` is +1 or -1 and multiplies the bias-corrected raw Z gyro
+rate. The default **-1 preserves the previous hardcoded -Z mapping**. The
+rightward hand-rotation test confirmed that mapping already gives increasing
+yaw. The default **steering inversion 1** corrects the opposite physical steering
+response that produced negative progress. These are separate settings, not
+automatic mounting or steering detection: verify them on the physical rover. `status` reports `yawSign` and `steerInvert` so settings
+are visible. Re-upload and recalibrate after changing them.
+
+### Check yaw without driving
+
+1. Disconnect motor power; keep the Uno and MPU powered correctly.
+2. Send `stop`, then `calibrate`. Keep still for at least three seconds.
+3. Send `status`; require `ready=1 fault=0` and record `yaw(right+)`.
+4. Rotate the **whole chassis clockwise as viewed from above**, about 20–30 degrees.
+5. Send `status` again. The yaw number must have increased relative to step 3.
+
+No `angle` or `run` command is needed for this check. The display may be blank or
+retain the previous turn value; use Serial's `yaw(right+)`. Check the change,
+not whether the final number happens to be positive. Relative yaw has no north
+reference, and starts over on calibration.
+
+If right rotation decreases yaw, reverse `ROVER_GYRO_YAW_SIGN`, upload, recalibrate
+stationary and repeat. On the previous unmodified controller: increasing right
+yaw corresponds to retaining the old sign **-1**; decreasing right yaw calls for
+**+1**. Changing this sign does not swap gyro axes or correct pitch/roll/gravity
+when the sensor is mounted upside down. Keep the documented mounting for the
+experimental speed estimator.
+
+### Check steering separately
+
+Once the hand-rotation test is correct, check that `turn 50` with forward motion
+steers the vehicle right, and `turn -50` steers it left. If physical steering is
+reversed, toggle **`ROVER_INVERT_STEERING`** and re-upload (1 swaps the measured
+left/right endpoints, 0 keeps their original assignment). This changes logical
+steering percentages for manual `turn`, timed routes, angle turns and Y turns.
+It does not invert throttle, degrees, yaw, or raw `duty turn` requests. Raw duty
+remains a direct signal test using the original measured calibration values.
+
+Do not reverse a correctly mapped gyro just to compensate for reversed steering.
+After verifying both signs, test a low-speed 20–30-degree ground turn in open
+space before returning to 90-degree turns. Correct sign mapping does not remove
+sensor drift, steering lag or physical overshoot.

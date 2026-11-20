@@ -27,6 +27,9 @@ for wiring, mounting, calibration, route examples and accuracy limits. Angle/Y
 turns request neutral after three seconds without at least one degree of heading
 progress, in addition to the total motion timeout. Sensor
 support is enabled by default and reserves A4/A5; old timed rows still work.
+For negative progress during a physically correct turn, follow the
+[gyro/steering polarity checks](SENSOR_CONTROL.md#fixing-reversed-heading-or-steering);
+`ROVER_GYRO_YAW_SIGN` and `ROVER_INVERT_STEERING` are independent settings.
 Speed estimation/control is experimental and disabled by default. A gyro-based
 180-degree Y turn does not guarantee returning to the same position.
 
@@ -146,10 +149,12 @@ The controller's deadband may mean a low command produces no movement.
 | Channel | -100 command | Neutral | +100 command |
 | --- | --- | --- | --- |
 | Throttle | Reverse: 8.26% | 9.46% | Forward: 12.19% |
-| Steering | Left: 13.11% | 9.61% | Right: 6.37% |
+| Steering (default inverted mapping) | Left: 6.37% | 9.61% | Right: 13.11% |
 
 For example, `gas 15` produces approximately **9.87% duty**, `gas -15`
-approximately **9.28%**, and `turn 50` approximately **7.99%**.
+approximately **9.28%**, and `turn 50` approximately **11.36%** with the default
+`ROVER_INVERT_STEERING=1`. Setting it to 0 restores the original steering mapping
+(+100 = 6.37%, -100 = 13.11%, +50 = 7.99%). Raw duty commands are unaffected.
 
 ## Standalone route
 

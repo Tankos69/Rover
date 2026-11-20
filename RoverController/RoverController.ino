@@ -21,6 +21,18 @@
 #ifndef ROVER_ENABLE_IMU
 #define ROVER_ENABLE_IMU 1
 #endif
+// Heading polarity for the mounted sensor. -1 preserves the original -Z mapping.
+// With motors OFF, a physical RIGHT rotation must increase yaw(right+).
+#ifndef ROVER_GYRO_YAW_SIGN
+#define ROVER_GYRO_YAW_SIGN -1
+#endif
+// Correct the observed reversed steering: positive logical steering must
+// physically turn RIGHT in forward motion. Set 0 for non-reversed steering.
+#ifndef ROVER_INVERT_STEERING
+#define ROVER_INVERT_STEERING 1
+#endif
+static_assert(ROVER_GYRO_YAW_SIGN==1 || ROVER_GYRO_YAW_SIGN==-1,"Yaw sign must be +1 or -1");
+static_assert(ROVER_INVERT_STEERING==0 || ROVER_INVERT_STEERING==1,"Steering inversion must be 0 or 1");
 // Experimental IMU-only speed control: drift-prone; use wheel encoders for accuracy.
 constexpr bool ENABLE_EXPERIMENTAL_SPEED = false;
 
@@ -82,7 +94,7 @@ TurnDisplay turnDisplay;
 ISR(TIMER2_COMPA_vect) { turnDisplay.tick(); }
 ISR(TIMER2_COMPB_vect) { turnDisplay.light(); }
 #endif
-Mpu6500 imu;
+Mpu6500 imu(ROVER_GYRO_YAW_SIGN);
 // Stop a degree turn early if no meaningful heading progress is measured.
 constexpr uint32_t TURN_NO_PROGRESS_MS=3000;
 constexpr float TURN_MIN_PROGRESS_DEGREES=1.0f;
@@ -234,7 +246,7 @@ void neutral() {
 void movement(int gas, int steering) {
   throttle.request(rover::throttleDuty(gas), millis());
   gasDuty = throttle.duty();
-  turnDuty = rover::steeringDuty(steering);
+  turnDuty = rover::steeringDuty(ROVER_INVERT_STEERING ? -steering : steering);
   writeOutputs();
 }
 
@@ -285,6 +297,8 @@ void status() {
     case Mpu6500::CAL_GYRO_NOISE: Serial.print(F("cal-gyro-noise")); break;
     case Mpu6500::CAL_ACCEL_NOISE: Serial.print(F("cal-accel-noise")); break;
   }
+  Serial.print(F(" yawSign=")); Serial.print(ROVER_GYRO_YAW_SIGN);
+  Serial.print(F(" steerInvert=")); Serial.print(ROVER_INVERT_STEERING);
   Serial.print(F(" bias[dps]="));
   for (uint8_t i=0;i<3;++i) {
     if (i) Serial.print(',');
@@ -408,7 +422,7 @@ void command(char* line) {
       throttle.request(rover::throttleDuty(int(value)), millis());
       gasDuty = throttle.duty();
     }
-    else turnDuty = rover::steeringDuty(int(value));
+    else turnDuty = rover::steeringDuty(ROVER_INVERT_STEERING ? -int(value) : int(value));
     writeOutputs();
   } else if (!strcmp(cmd, "duty") && a && !extra && number(b, value) &&
              value >= 0 && value <= 100 &&

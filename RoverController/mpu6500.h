@@ -3,9 +3,11 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <math.h>
-// Mount flat: X forward, Y left, Z up. Heading is positive RIGHT.
+// Mount flat: X forward, Y left, Z up. Configure yaw polarity in the sketch.
+// Calibration removes raw gyro bias before applying the yaw sign.
 class Mpu6500 {
  public:
+  explicit Mpu6500(float yawSign=-1.0f) : yawSign_(yawSign) {}
   enum Failure { NONE, NO_DEVICE, RESET_WRITE, CONFIG_WRITE, STATUS_READ,
                  DATA_READ, NO_SAMPLES, SAMPLE_GAP, SATURATED, CAL_MOVING,
                  CAL_GYRO_NOISE, CAL_ACCEL_NOISE };
@@ -86,7 +88,7 @@ class Mpu6500 {
       return;
     }
     if (!ready) return;
-    yaw-=(gyro[2]-bias_[2])*dt;
+    yaw+=yawSign_*(gyro[2]-bias_[2])*dt;
     // Complementary pitch estimate for approximate gravity removal. This is
     // NOT an independent speed measurement and drifts under real driving.
     pitch=.98f*(pitch+(gyro[1]-bias_[1])*.017453293f*dt)+.02f*accPitch;
@@ -94,6 +96,7 @@ class Mpu6500 {
     speed+=forward*dt;
   }
  private:
+  float yawSign_;
   uint8_t address_=0x68;
   uint16_t count_=0;
   uint32_t last_=0,lastSample_=0;

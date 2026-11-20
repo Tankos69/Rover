@@ -149,7 +149,7 @@ int main() {
   fakeMillis = 1500;
   loop();
   assert(gasDuty == rover::throttleDuty(-60));
-  assert(turnDuty == rover::steeringDuty(50));
+  assert(turnDuty == rover::steeringDuty(ROVER_INVERT_STEERING ? -50 : 50));
   send("gas 14");
   send("gas -60");
   send("stop");
@@ -187,7 +187,7 @@ int main() {
   assert(fabs(imu.yaw)<.001f && fabs(imu.speed)<.001f);
   Wire.bytes[12]=0x05; Wire.bytes[13]=0x1E; // 1310 raw = +10 deg/s.
   for (int i=201;i<=300;++i) { fakeMillis=i*10; imu.update(fakeMillis); }
-  assert(fabs(imu.yaw+9)<.01f); // Bias removed; left is negative.
+  assert(fabs(imu.yaw-9*ROVER_GYRO_YAW_SIGN)<.01f); // Bias removed before sign.
   fakeMillis+=60; imu.update(fakeMillis);
   assert(imu.fault && !imu.ready && imu.error==Mpu6500::SAMPLE_GAP && imu.sampleGapMs==60);
   Wire.bytes[12]=Wire.bytes[13]=0;
@@ -358,6 +358,39 @@ int main() {
   assert(requestedTurnTicks==rover::dutyTicks(rover::STEERING_NEUTRAL));
 #endif
 
+  // Same raw +Z rotation, opposite mounting signs: only the correctly mapped
+  // right-positive yaw should satisfy a requested right turn (never abs(yaw)).
+  Wire.present=true; Wire.failAtReg=255; Wire.shortCount=-1;
+  Wire.failTxCode=0; Wire.injectTimeout=false;
+  for (int i=0;i<14;++i) Wire.bytes[i]=0;
+  Wire.bytes[4]=0x40; Wire.bytes[13]=131; // +1 dps calibration offset.
+  Mpu6500 positive(1), negative(-1);
+  positive.begin(); negative.begin();
+  for(int i=0;i<200;++i) {
+    fakeMillis+=10; positive.update(fakeMillis); negative.update(fakeMillis);
+  }
+  assert(positive.ready && negative.ready);
+  Wire.bytes[12]=0x05; Wire.bytes[13]=0x1e; // +10 raw, +9 corrected dps.
+  rover::MotionControl rightTurn, wrongSign;
+  assert(rightTurn.start(rover::Turn(15,50,8),fakeMillis,positive.yaw,true,false));
+  assert(wrongSign.start(rover::Turn(15,50,8),fakeMillis,negative.yaw,true,false));
+  for(int i=0;i<100;++i) {
+    fakeMillis+=10; positive.update(fakeMillis); negative.update(fakeMillis);
+    rightTurn.update(fakeMillis,positive.yaw,0,true,false);
+    wrongSign.update(fakeMillis,negative.yaw,0,true,false);
+  }
+  assert(!rightTurn.active && !rightTurn.failed && rightTurn.turnedDegrees>=8);
+  assert(wrongSign.active && wrongSign.turnedDegrees<0);
+  assert(fabs(positive.yaw-9)<.01f && fabs(negative.yaw+9)<.01f);
+
+  // Manual steering and route/motion steering use the same logical mapping;
+  // raw duty remains a physical signal test even with inversion enabled.
+  send("turn 50");
+  assert(turnDuty==rover::steeringDuty(ROVER_INVERT_STEERING ? -50 : 50));
+  movement(15,50);
+  assert(turnDuty==rover::steeringDuty(ROVER_INVERT_STEERING ? -50 : 50));
+  send("duty turn 6.37"); assert(turnDuty==637);
+
 }
 """
 
@@ -409,10 +442,10 @@ static FakeWire Wire;
         '#define ATOMIC_BLOCK(mode) for (bool once = true; once; once = false)\n'
     )
     (tmp / "test.cpp").write_text(HARNESS)
-    for gas, turn in [(9, 10), (10, 9), (4, 7), (2, 14), (14, 19), (9, 4), (7, 8), (8, 11), (11, 8)]:
+    for gas, turn in [(9, 10), (10, 9), (4, 7), (2, 14), (14, 19), (9, 4), (7, 8), (8, 11), (11, 8), (10, 8)]:
         command = [
             'g++', '-std=c++11', '-Wall', '-Wextra', '-Werror',
-            f'-DROVER_ENABLE_IMU={1 if gas in (7,8) else 0}', f'-DROVER_ENABLE_DISPLAY={1 if gas in (8,11) else 0}', f'-DROVER_DISPLAY_NPN={1 if gas==11 else 0}', '-D__AVR_ATmega328P__', '-DF_CPU=16000000UL',
+            f'-DROVER_ENABLE_IMU={1 if gas in (7,8) else 0}', f'-DROVER_GYRO_YAW_SIGN={-1 if gas in (8,10) else 1}', f'-DROVER_INVERT_STEERING={1 if gas in (8,10) else 0}', f'-DROVER_ENABLE_DISPLAY={1 if gas in (8,11) else 0}', f'-DROVER_DISPLAY_NPN={1 if gas==11 else 0}', '-D__AVR_ATmega328P__', '-DF_CPU=16000000UL',
             f'-DTHROTTLE_PIN={gas}', f'-DSTEERING_PIN={turn}',
             '-I' + str(tmp), '-I' + str(ROOT / 'RoverController'),
             str(tmp / 'test.cpp'), '-o', str(tmp / 'test'),
@@ -421,6 +454,7 @@ static FakeWire Wire;
         subprocess.run([str(tmp / 'test')], check=True)
         print(f'PASS: throttle={gas}, steering={turn}')
     command[command.index('-DROVER_ENABLE_IMU=0')]='-DROVER_ENABLE_IMU=1'
+    command[command.index('-DROVER_ENABLE_DISPLAY=0')]='-DROVER_ENABLE_DISPLAY=1'
     for gas, turn in [(0, 10), (9, 1), (20, 10), (9, 9), (18, 10), (2, 11), (8, 14)]:
         command[command.index(next(x for x in command if x.startswith('-DTHROTTLE_PIN=')))] = f'-DTHROTTLE_PIN={gas}'
         command[command.index(next(x for x in command if x.startswith('-DSTEERING_PIN=')))] = f'-DSTEERING_PIN={turn}'
