@@ -1,6 +1,6 @@
 # Rover controller for Arduino Uno
 
-See [IR beacon and dual-receiver following](IR_WIRING.md) for standalone Uno sketches, wiring and bench checks.
+See [IR beacon and dual-receiver following](IR_WIRING.md) for the two onboard Unos and separate transmitter. Upload RoverController to the main Uno and IRSensor to the second. Send commands to the main Uno.
 
 Two independent **active-high logic signals at 62.66 Hz**, replacing the
 receiver's throttle and steering outputs. This does **not** transmit RF.
@@ -96,6 +96,9 @@ ending. Commands are case-insensitive.
 | `turn 0` | Neutral steering |
 | `duty gas 9.46` | Set throttle duty directly to 9.46% |
 | `duty turn 6.37` | Set steering duty directly to 6.37% |
+| `irtest` | Cancel movement and read the second Uno once |
+| `follow` | Follow for up to 5 seconds |
+| `follow 10` | Follow for up to 10 seconds (1–30) |
 | `run` | Start/restart the compiled sequence immediately |
 | `stop` | Cancel sequence/autostart and neutralize both channels |
 | `status` | Show duty cycles and operating mode |

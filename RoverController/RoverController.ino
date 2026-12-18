@@ -8,6 +8,7 @@
 #include <string.h>
 #include "rover_control.h"
 #include "mpu6500.h"
+#include "ir_link.h"
 // Direct common-cathode display; full digits with adequately limited segment current.
 #ifndef ROVER_ENABLE_DISPLAY
 #define ROVER_ENABLE_DISPLAY 1
@@ -105,6 +106,9 @@ rover::Throttle throttle(rover::throttleDuty(BRAKE_PERCENT),
                          BRAKE_HOLD_MS, REVERSE_NEUTRAL_MS);
 uint16_t gasDuty = rover::THROTTLE_NEUTRAL;
 uint16_t turnDuty = rover::STEERING_NEUTRAL;
+// A4/A5 remain available as custom motor outputs in IMU-free builds.
+constexpr bool IR_BUS_AVAILABLE = THROTTLE_PIN < A4 && STEERING_PIN < A4;
+ir::Follow follower;
 bool autoPending = AUTO_RUN_ON_BOOT;
 uint32_t bootTime;
 char inputLine[80];
@@ -231,6 +235,7 @@ void beginSignals() {
 }
 
 void cancelProgram() {
+  follower.active = false;
   autoPending = false;
   sequence.stop();
   motion.stop();
@@ -278,7 +283,15 @@ void printDuty(uint16_t duty) {
   Serial.print('%');
 }
 
+void printBearing(ir::Side side) {
+  Serial.println(side == ir::OFFLINE ? F("IR link error") :
+                 side == ir::LOST ? F("IR LOST") :
+                 side == ir::LEFT_ONLY ? F("IR LEFT") :
+                 side == ir::RIGHT_ONLY ? F("IR RIGHT") : F("IR BOTH"));
+}
+
 void status() {
+  if (follower.active) printBearing(follower.side);
   Serial.print(F("IMU ready=")); Serial.print(imu.ready);
   Serial.print(F(" calibrating=")); Serial.print(imu.calibrating);
   Serial.print(F(" fault=")); Serial.print(imu.fault);
@@ -317,6 +330,7 @@ void status() {
   else Serial.print(F("direct"));
   Serial.print(F(" Mode="));
   if (autoPending) Serial.println(F("startup neutral"));
+  else if (follower.active) Serial.println(F("IR follow"));
   else if (sequence.running()) {
     Serial.print(F("program step ")); Serial.println(sequence.index() + 1);
   } else if (motion.active) Serial.println(F("sensor motion"));
@@ -352,7 +366,7 @@ void status() {
 
 void help() {
   Serial.println(F("115200 baud, newline. gas N | turn N (-100..100); duty gas/turn P (0..100)"));
-  Serial.println(F("run | stop | status | help | calibrate"));
+  Serial.println(F("run | stop | status | help | calibrate | irtest | follow [1-30 seconds]"));
   Serial.println(F("angle GAS STEER DEG | yturn GAS STEER"));
   Serial.println(F("speed GAS M/S | cruise M/S MAXGAS SECONDS (opt-in)"));
   Serial.println(F("STOP cancels. gas adds brake/neutral; duty bypasses it."));
@@ -377,6 +391,34 @@ void command(char* line) {
   if (imu.calibrating && strcmp(cmd,"stop") && strcmp(cmd,"status") &&
       strcmp(cmd,"help") && strcmp(cmd,"calibrate")) {
     Serial.println(F("Wait for calibration with rover stationary.")); return;
+  }
+  if (!strcmp(cmd,"irtest") && !a) {
+    cancelProgram();
+    neutral();
+    uint8_t counter = 0;
+    printBearing(IR_BUS_AVAILABLE ? ir::read(counter) : ir::OFFLINE);
+    return;
+  }
+  if (!strcmp(cmd,"follow")) {
+    cancelProgram();
+    neutral();
+    value = 5;
+    if (!IR_BUS_AVAILABLE || uint32_t(millis()-bootTime) < STARTUP_NEUTRAL_MS) {
+      Serial.println(F("Follow needs A4/A5 and 5s startup."));
+      return;
+    }
+    if (b || (a && (!number(a,value) || value < 1 || value > 30 || value != int(value)))) {
+      Serial.println(F("Use follow or follow 1..30"));
+      return;
+    }
+    follower.start(millis(), uint32_t(value)*1000);
+    printBearing(follower.side);
+    return;
+  }
+  // Manual changes must never inherit throttle or steering from follow mode.
+  if (follower.active && strcmp(cmd,"status") && strcmp(cmd,"help")) {
+    cancelProgram();
+    neutral();
   }
   if ((!strcmp(cmd,"angle") || !strcmp(cmd,"speed") ||
        !strcmp(cmd,"cruise") || !strcmp(cmd,"yturn")) && !fourth &&
@@ -469,6 +511,11 @@ void setup() {
   bootTime = millis();
   Serial.begin(115200);
   if (ROVER_ENABLE_IMU) imu.begin();
+  else if (IR_BUS_AVAILABLE) {
+    Wire.begin();
+    Wire.setClock(100000);
+    Wire.setWireTimeout(3000,true);
+  }
   Serial.println(F("Keep rover stationary during IMU calibration; status reports readiness."));
   help();
   status();
@@ -478,6 +525,15 @@ void loop() {
   readSerial();
   const uint32_t now = millis();
   if (ROVER_ENABLE_IMU) imu.update(now);
+  if (follower.update(now)) {
+    if (follower.active) {
+      movement(15, follower.side == ir::LEFT_ONLY ? -40 :
+                   follower.side == ir::RIGHT_ONLY ? 40 : 0);
+    } else {
+      neutral();
+      Serial.println(F("Follow ended; neutral."));
+    }
+  }
   if (autoPending && !imu.calibrating && uint32_t(now - bootTime) >= STARTUP_NEUTRAL_MS) startProgram();
   const bool wasTransitioning = throttle.transitioning();
   throttle.update(now);

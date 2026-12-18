@@ -41,15 +41,3 @@ enum Bearing { LOST, LEFT_ONLY, RIGHT_ONLY, BOTH };
 inline Bearing bearing(bool left, bool right) {
   return left ? (right ? BOTH : LEFT_ONLY) : (right ? RIGHT_ONLY : LOST);
 }
-
-class Follow {
-  bool armed = false;
-  uint32_t since = 0;
- public:
-  void arm(uint32_t now) { armed = true; since = now; }
-  void stop() { armed = false; }
-  bool update(Bearing side, uint32_t now) {
-    if (side == LOST || uint32_t(now - since) >= 5000) stop();
-    return armed;
-  }
-};

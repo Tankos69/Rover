@@ -1,4 +1,4 @@
-"""Run both sketches against simulated demodulated signals and Uno registers."""
+"""Simulate beacon, sensor and main controller I2C polling together."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,20 +18,30 @@ void digitalWrite(int,int) {}
 uint32_t t;
 uint32_t micros() {return t;}
 uint32_t millis() {return t/1000;}
-int command;
 struct {
-  void begin(int) {}
-  void print(const char*) {}
-  void println(const char*) {}
-  int available() {return command;}
-  int read() {int c=command; command=0; return c;}
-} Serial;
+  uint8_t address, bytes[2], offset;
+  void (*callback)();
+  void begin(uint8_t a) { address=a; }
+  void onRequest(void (*f)()) {callback=f;}
+  void write(uint8_t b) {bytes[offset++]=b;}
+  void clearWireTimeoutFlag() {}
+  bool getWireTimeoutFlag() {return false;}
+  int requestFrom(uint8_t a,uint8_t n,uint8_t) {
+    if (address!=a || n!=2) return 0;
+    offset=0;
+    callback();
+    int count=offset;
+    offset=0;
+    return count;
+  }
+  int read() { return bytes[offset++]; }
+} Wire;
 '''
 test = r'''
 #include <Arduino.h>
 #include <cassert>
-#include "RoverController/rover_control.h"
-#include "IRFollower/IRFollower.ino"
+#include "RoverController/ir_link.h"
+#include "IRSensor/IRSensor.ino"
 
 int sensors;
 void delayMicroseconds(int us) {
@@ -44,35 +54,31 @@ void delay(int ms) { delayMicroseconds(ms*1000); }
 namespace tx {
 #include "IRBeacon/IRBeacon.ino"
 }
-void check(int gas, int turn) {
-  assert(OCR1A == rover::dutyTicks(rover::throttleDuty(gas)));
-  assert(OCR1B == rover::dutyTicks(rover::steeringDuty(-turn)));
-}
 int main() {
   setup(); tx::setup();
-  assert(ICR1+1 == rover::PERIOD_TICKS && OCR2A == 209);
+  assert(OCR2A == 209);
+  ir::Follow follow;
   sensors=1;
+  tx::loop();
+  follow.start(millis(),5000);
+  assert(!follow.active);
+  tx::loop();
+  follow.start(millis(),5000);
+  assert(follow.active && follow.side==ir::LEFT_ONLY);
+  tx::loop();
+  assert(follow.update(millis()) && follow.active);
+  sensors=9;
   tx::loop(); tx::loop();
-  command='F'; tx::loop(); check(0,0);
-  t=5100000;
-  command='F'; tx::loop(); check(0,0);
-  tx::loop(); check(0,0);
-  command='F'; tx::loop(); check(15,-40);
-  sensors=9;
-  tx::loop(); tx::loop(); check(15,0);
+  assert(follow.update(millis()) && follow.side==ir::BOTH);
   sensors=8;
-  for(int i=0;i<4;i++) tx::loop();
-  check(15,40);
+  for(int i=0;i<4;i++) { tx::loop(); follow.update(millis()); }
+  assert(follow.active && follow.side==ir::RIGHT_ONLY);
   sensors=0;
-  for(int i=0;i<4;i++) tx::loop();
-  check(0,0);
+  for(int i=0;i<4;i++) { tx::loop(); follow.update(millis()); }
+  assert(!follow.active && follow.side==ir::LOST);
   sensors=9;
-  tx::loop(); tx::loop(); check(0,0);
-  command='F'; tx::loop(); check(15,0);
-  command='S'; tx::loop(); check(0,0);
-  command='F';
-  for(int i=0;i<251;i++) tx::loop();
-  check(0,0);
+  tx::loop(); tx::loop();
+  assert(!follow.update(millis()) && !follow.active);
   Receiver r;
   for(uint32_t i=0;i<100000;i+=20) {
     assert(!r.sample(i%2000<500,i)); // continuous regular interference
@@ -87,6 +93,7 @@ int main() {
 '''
 with tempfile.TemporaryDirectory() as folder:
     path = Path(folder)
+    (path/'Wire.h').write_text('#include <Arduino.h>\n')
     (path/'Arduino.h').write_text(stub)
     (path/'test.cpp').write_text(test)
     subprocess.run(['g++', '-std=c++11', '-D__AVR_ATmega328P__', '-DF_CPU=16000000UL',

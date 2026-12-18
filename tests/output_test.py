@@ -391,6 +391,46 @@ int main() {
   assert(turnDuty==rover::steeringDuty(ROVER_INVERT_STEERING ? -50 : 50));
   send("duty turn 6.37"); assert(turnDuty==637);
 
+  imu.calibrating=false;
+  bootTime=0;
+  fakeMillis=6000;
+  Wire.report=1;
+  send("run");
+  send("follow");
+  assert(!sequence.running() && gasDuty==rover::THROTTLE_NEUTRAL);
+  assert(follower.active==IR_BUS_AVAILABLE);
+  if (IR_BUS_AVAILABLE) {
+    for (int i=1;i<=3;i++) {
+      Wire.report=(i<<2)|i;
+      fakeMillis+=20; loop();
+      int steering=i==1 ? -40 : i==2 ? 40 : 0;
+      assert(gasDuty==rover::throttleDuty(15));
+      assert(turnDuty==rover::steeringDuty(ROVER_INVERT_STEERING ? -steering : steering));
+    }
+    send("status"); assert(follower.active);
+    send("turn 20"); assert(!follower.active && gasDuty==rover::THROTTLE_NEUTRAL);
+    for (int failure=0;failure<7;failure++) {
+      Wire.report=1; Wire.corrupt=false;
+      send("follow 1");
+      Wire.report=5; fakeMillis+=20; loop();
+      assert(follower.active && gasDuty==rover::throttleDuty(15));
+      if (failure==0) send("stop");
+      if (failure==1) Wire.report=-1;
+      if (failure==2) Wire.corrupt=true;
+      if (failure==3) Wire.report=0;
+      if (failure==4) fakeMillis+=60; // frozen heartbeat
+      if (failure==5) send("irtest");
+      if (failure==6) {
+        for(int j=0;j<48;j++) {Wire.report=(Wire.report+4)&255; fakeMillis+=20; loop();}
+        assert(follower.active);
+      }
+      fakeMillis+=20; loop();
+      assert(!follower.active && gasDuty==rover::THROTTLE_NEUTRAL &&
+             turnDuty==rover::STEERING_NEUTRAL);
+    }
+    send("follow 31"); assert(!follower.active);
+  }
+
 }
 """
 
@@ -403,6 +443,8 @@ with tempfile.TemporaryDirectory(prefix="rover-output-test-") as directory:
 #pragma once
 #define WIRE_HAS_TIMEOUT 1
 struct FakeWire {
+ int report=-1;
+ bool irRead=false, corrupt=false;
  bool present=false;
  int shortCount=-1;
  uint8_t failAtReg=255, failTxCode=0;
@@ -419,7 +461,9 @@ struct FakeWire {
    if (reg==failAtReg && failTxCode) {timeout=injectTimeout; return failTxCode;}
    return 0;
  }
- uint8_t requestFrom(uint8_t,uint8_t n,uint8_t) {
+ uint8_t requestFrom(uint8_t target,uint8_t n,uint8_t) {
+   irRead=target==0x32;
+   if (irRead) {offset=0; return report<0 ? 0 : 2;}
    offset=0;
    if (reg==failAtReg) {
      timeout=injectTimeout;
@@ -428,6 +472,7 @@ struct FakeWire {
    return present ? n : 0;
  }
  int read() {
+   if (irRead) return offset++ ? uint8_t(~report)^corrupt : report;
    if (reg==0x75) return 0x70;
    if (reg==0x3A) return 1;
    return bytes[offset++ % 14];
