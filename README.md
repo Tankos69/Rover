@@ -1,5 +1,7 @@
 # Rover controller for Arduino Uno
 
+See [IR beacon and dual-receiver following](IR_WIRING.md) for standalone Uno sketches, wiring and bench checks.
+
 Two independent **active-high logic signals at 62.66 Hz**, replacing the
 receiver's throttle and steering outputs. This does **not** transmit RF.
 It uses your measured frequency exactly as specified, rather than the more
